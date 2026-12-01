@@ -2706,6 +2706,7 @@ export function MindmapEditor({
         onDropTodo={(todoId) => placeUnplacedTodo(todoId, node.id)}
         onDraftActivity={() => { remoteQueue.noteEdit(); schedulePreserveBrowserDraft(); }}
         onTextChange={(text, contentFormat) => updateNodeText(node.id, text, contentFormat)}
+        onTitleChange={title => dispatch({ type: "patch-node", id: node.id, patch: { title } })}
         onUseHtml={text => setCardContentFormat(node.id, "html", text)}
         onPasteHtml={text => pasteHtmlCard(node.id, text)}
         onNoteChange={value => updateNodeNote(node.id, value)}
@@ -2807,25 +2808,36 @@ export function MindmapEditor({
     if (!searchOpen) return [];
     const needle = moveQuery.trim().toLocaleLowerCase();
     const idQuery = needle.replace(/^#/, "");
-    const matches = mindmap.nodes.filter((node) => {
-      if (!needle || (idQuery && node.id.toLocaleLowerCase().startsWith(idQuery))) return true;
-      const content = cardContentForNodeWithPaperState(node, paperState);
-      const cautionText = node.caution ? [node.caution.critical, node.caution.important, node.caution.background].filter(Boolean).join(" ") : "";
-      const metadataText = node.metadata ? Object.entries(node.metadata).map(([k, v]) => `${k} ${typeof v === "string" ? v : JSON.stringify(v)}`).join(" ") : "";
-      return `${content.title} ${content.body} ${node.caption || ""} ${cautionText} ${(node.tags || []).join(" ")} ${metadataText}`.toLocaleLowerCase().includes(needle);
+    const matches = mindmap.nodes.flatMap(node => {
+      const { title, body } = cardContentForNodeWithPaperState(node, paperState);
+      const label = title || (node.contentFormat === "html" ? "HTML card" : "Untitled card");
+      const match = (rank: number, reason = "") => [{ node, label, rank, reason }];
+      if (!needle) return match(0);
+      const id = node.id.toLocaleLowerCase();
+      const heading = title.trim().toLocaleLowerCase();
+      if (id === idQuery) return match(-1, "Card ID");
+      if (needle.startsWith("#") && idQuery && id.startsWith(idQuery)) return match(0, "Card ID");
+      if (heading === needle) return match(1);
+      if (heading.startsWith(needle)) return match(2);
+      if (heading.includes(needle)) return match(3);
+      if (id.startsWith(needle)) return match(4, "Card ID");
+      if (node.tags?.some(tag => tag.toLocaleLowerCase().includes(needle))) return match(5, "Label");
+      if (body.toLocaleLowerCase().includes(needle)) return match(6, "Card text");
+      if ([node.caption, ...Object.values(node.caution ?? {})].some(note => note?.toLocaleLowerCase().includes(needle))) return match(7, "Notes");
+      if (node.metadata && Object.entries(node.metadata).some(([key, value]) =>
+        `${key} ${typeof value === "string" ? value : JSON.stringify(value)}`.toLocaleLowerCase().includes(needle))) return match(8, "Metadata");
+      return [];
     });
-    const exactIndex = idQuery ? matches.findIndex(node => node.id.toLocaleLowerCase() === idQuery) : -1;
-    if (exactIndex > 0) matches.unshift(...matches.splice(exactIndex, 1));
-    return matches.map((node) => {
+    return matches.sort((a, b) => a.rank - b.rank).map(({ node, label, reason }) => {
       const parent = node.parentId ? layout.nodeById.get(node.parentId) : undefined;
       const depth = hierarchyDepths.get(node.id);
       const below = descendantCounts.get(node.id) || 0;
       const context = [
+        reason,
         depth === 0 ? "Root" : depth === undefined ? "Outside root" : `Depth ${depth}`,
         below ? `${below} ${below === 1 ? "card" : "cards"} below` : layout.children.get(node.id)?.length ? "Branch" : "Leaf",
         parent ? `under ${cardContentForNodeWithPaperState(parent, paperState).title || (parent.contentFormat === "html" ? "HTML card" : "Untitled card")}` : undefined,
       ].filter(Boolean).join(", ");
-      const label = cardContentForNodeWithPaperState(node, paperState).title || (node.contentFormat === "html" ? "HTML card" : "Untitled card");
       return { id: node.id, label, context };
     });
   }, [searchOpen, mindmap.nodes, moveQuery, paperState, layout, hierarchyDepths, descendantCounts]);
@@ -3241,6 +3253,7 @@ export function MindmapEditor({
         <button type="button" className="p-button p-button-default btn-outline" onClick={downloadBrowserDraft}>Download map draft</button>
       </EditorNotice>}
       {saveError && <EditorNotice suppressed={primaryIssue?.id !== "save"} relatedIssues={relatedIssues} project={project} title={outdatedSave ? "Refresh OpenBar to continue" : saveConflict ? "Saved file conflict" : "Saving needs attention"} label={outdatedSave ? "OpenBar updated, draft preserved" : saveConflict ? "Editing paused, saved file changed" : "Saving needs attention"}
+        summary={saveConflict && !outdatedSave ? `The saved map changed while this tab had unsaved edits. Editing is paused.${recoveryStored ? " A browser draft is available." : ""}` : undefined}
         message={outdatedSave
           ? recoveryStored ? "OpenBar was updated while this page was open. Your draft is preserved in this tab. Refresh, then restore the draft to finish saving."
             : "OpenBar was updated while this page was open. Keep this tab open or download your draft. Browser recovery storage is currently unavailable."
@@ -3971,6 +3984,7 @@ function CanvasNode({
   onDropTodo,
   onDraftActivity,
   onTextChange,
+  onTitleChange,
   onUseHtml,
   onPasteHtml,
   onNoteChange,
@@ -4025,6 +4039,7 @@ function CanvasNode({
   onDropTodo: (todoId: string) => void;
   onDraftActivity: () => void;
   onTextChange: (text: string, contentFormat?: MindmapNode["contentFormat"]) => void;
+  onTitleChange: (title: string) => void;
   onUseHtml: (source: string) => Promise<void>;
   onPasteHtml: (html: string) => Promise<void>;
   onNoteChange: (value: string) => void;
@@ -4420,8 +4435,23 @@ function CanvasNode({
             </div>
           ) : (
             <>
-              {!displayTitle.trim() && !displayBody.trim() && <div className={styles.cardPlaceholder}>New card</div>}
-              {displayTitle.trim() && <div className={cn("mindmap-node-title", node.parentId === null && styles.rootTitle)}>
+              {!editing && !displayTitle.trim() && !displayBody.trim() && <div className={styles.cardPlaceholder}>New card</div>}
+              {editing && htmlCard ? <input
+                autoFocus
+                aria-label="Card title"
+                placeholder="Card title"
+                className="mindmap-node-title nodrag nopan w-full rounded border border-line bg-surface px-2 py-1"
+                value={node.title ?? ""}
+                readOnly={readOnly}
+                onChange={event => onTitleChange(event.target.value)}
+                onPointerDown={event => event.stopPropagation()}
+                onKeyDown={event => {
+                  if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onCommit();
+                }}
+              /> : displayTitle.trim() && <div className={cn("mindmap-node-title", node.parentId === null && styles.rootTitle)}>
                 {node.parentId === null ? (
                   <><span className={styles.rootAccent} aria-hidden="true" /><div className={styles.rootSubject}>{titleWordDiff && titleAt === undefined ? titleWordDiff.map((seg, i) => seg.changed ? <span key={i} className={styles.draftChanged}>{seg.text}</span> : seg.text) : <NodeRichText text={displayTitle} format={htmlCard ? "plain" : node.contentFormat} tableLayout={node.tableLayout} workingMentionAt={titleAt} />}</div></>
                 ) : titleWordDiff && titleAt === undefined ? titleWordDiff.map((seg, i) => seg.changed ? <span key={i} className={styles.draftChanged}>{seg.text}</span> : seg.text) : <NodeRichText text={displayTitle} format={htmlCard ? "plain" : node.contentFormat} tableLayout={node.tableLayout} workingMentionAt={titleAt} />}

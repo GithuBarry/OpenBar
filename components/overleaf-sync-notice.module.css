@@ -32,6 +32,7 @@
 .recoveryActions { display: contents; }
 .recoveryActions > button, .actions > button, .copy, .download { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 30px; padding: 5px 9px; border: 0; border-radius: var(--radius-control); background: rgb(var(--surface-2)); color: rgb(var(--ink)); font-size: 12px; font-weight: 500; line-height: 20px; cursor: pointer; }
 .recoveryActions > button:hover, .actions > button:hover { background: rgb(var(--accent) / .1); color: rgb(var(--accent-text)); }
+.recoveryActions > button:global(.btn-primary) { background: rgb(var(--accent)); color: rgb(var(--accent-ink)); }
 .panel button:focus-visible, .diagnostics summary:focus-visible, .diagnostics textarea:focus-visible { outline: 2px solid rgb(var(--accent)); outline-offset: 2px; }
 .panel button:disabled { opacity: .5; cursor: default; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }

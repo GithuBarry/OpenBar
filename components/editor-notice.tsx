@@ -14,6 +14,7 @@ type Props = {
   title: string
   label: string
   message: string
+  summary?: string
   report?: string
   diagnosticContext?: () => unknown
   relatedIssues?: readonly EditorIssue[]
@@ -43,7 +44,7 @@ function redactDiagnosticText(value: string) {
 }
 
 /** One floating, accessible design for editor errors and synchronization conflicts. */
-export function EditorNotice({ project, title, label, message, report, diagnosticContext, relatedIssues = [], icon, suppressed = false, preserveContent = false, triggerClassName = "", paused, inline, floating, attention, attentionRequest = 0, triggerLabel = "Editor conflict details", onOpen, openRequest, primaryAction, children }: Props) {
+export function EditorNotice({ project, title, label, message, summary, report, diagnosticContext, relatedIssues = [], icon, suppressed = false, preserveContent = false, triggerClassName = "", paused, inline, floating, attention, attentionRequest = 0, triggerLabel = "Editor conflict details", onOpen, openRequest, primaryAction, children }: Props) {
   const { getDiagnostics } = useProjectWriteSession()
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -129,21 +130,20 @@ export function EditorNotice({ project, title, label, message, report, diagnosti
     if (copyError) lines.push(redactDiagnosticText(`\nClipboard failure:\n${copyError}`))
     return lines.join("\n")
   }
-  const diagnosticReport = open && typeof window !== "undefined" ? buildDiagnosticReport(capturedAt || new Date().toISOString()) : ""
+  const brief = redactDiagnosticText(summary ?? message).replace(/\s+/g, " ").trim()
+  const errorSummary = open ? `${title} · ${window.location.pathname}\n${brief.length > 240 ? `${brief.slice(0, 239)}…` : brief}` : ""
+  const diagnosticReport = open && diagnosticsOpen ? buildDiagnosticReport(capturedAt || new Date().toISOString()) : ""
   const copy = async () => {
     if (copyingRef.current) return
     copyingRef.current = true
     setCopying(true)
     try {
-      const at = new Date().toISOString()
-      setCapturedAt(at)
-      await copyText(buildDiagnosticReport(at))
+      await copyText(errorSummary)
       setCopied(true)
       setCopyError("")
     } catch (error) {
       setCopied(false)
       setCopyError(error instanceof Error ? error.message : "The browser declined clipboard access.")
-      setDiagnosticsOpen(true)
     } finally { copyingRef.current = false; setCopying(false) }
   }
   const download = () => {
@@ -174,14 +174,14 @@ export function EditorNotice({ project, title, label, message, report, diagnosti
         </details>}
         <div className={styles.footer}>
           {children && <div className={styles.recoveryActions}>{children}</div>}
-          <button type="button" className={styles.copy} disabled={copying} onMouseDown={event => event.preventDefault()} onClick={() => void copy()}>{copied ? <Check size={13} /> : <Copy size={13} />}{copied ? "Copied report" : copying ? "Copying…" : "Copy error for agent"}</button>
+          <button type="button" className={styles.copy} disabled={copying} onMouseDown={event => event.preventDefault()} onClick={() => void copy()}>{copied ? <Check size={13} /> : <Copy size={13} />}{copied ? "Summary copied" : copying ? "Copying…" : "Copy error summary"}</button>
         </div>
         <details className={styles.diagnostics} open={diagnosticsOpen} onToggle={event => setDiagnosticsOpen(event.currentTarget.open)}>
-          <summary>Diagnostic report</summary>
+          <summary>Full diagnostic report</summary>
           <textarea aria-label="Diagnostic report" readOnly value={diagnosticReport} spellCheck={false} />
           <button type="button" className={styles.download} onMouseDown={event => event.preventDefault()} onClick={download}><Download size={13} />Download report</button>
         </details>
-        {copyError && <p className={styles.copyError} role="status">Download the report or copy the diagnostics above. Clipboard details are included in the report.</p>}
+        {copyError && <div className={styles.copyError} role="status">Copy this summary manually:<p>{errorSummary}</p></div>}
       </PopoverSurface>
     </Popover.Root>
     {primaryAction}
